@@ -1,4 +1,4 @@
-"""Rule catalog and checks for X12 warehouse files (940, 945, 846, 947)."""
+"""Rule catalog and checks for X12 warehouse files (940, 945, 846, 947, 856, 944)."""
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -25,6 +25,9 @@ RULES = {
     "QTY001": ("error", "The sum of the line quantities does not equal the total quantity."),
     "QTY002": ("error", "945 W12: quantity ordered minus quantity shipped does not equal the quantity difference."),
     "QTY003": ("error", "846 CTT01 does not equal the number of LIN line items."),
+    "QTY004": ("error", "856 CTT01 does not equal the number of HL segments."),
+    "QTY005": ("warning", "856 SN102 or 944 W0701 quantity is zero or negative."),
+    "HL001": ("error", "856 HL01 is not in sequence from 1, or HL02 names a parent HL that does not come before it."),
 }
 
 # Segment ID -> (mandatory element positions, numeric element positions).
@@ -49,6 +52,12 @@ SEGMENT_SPECS = {
     "CTT": ((1,), (1, 2)),
     "W15": ((1, 2), ()),
     "W19": ((1, 2, 3), (2,)),
+    "BSN": ((1, 2, 3, 4), ()),
+    "HL": ((1, 3), (1, 2)),
+    "SN1": ((2, 3), (2,)),
+    "W17": ((1, 2, 3), ()),
+    "W07": ((1, 2, 5), (1,)),
+    "W14": ((1,), (1,)),
 }
 
 # Set ID -> mandatory segments and the (segment, position) of the document key.
@@ -57,6 +66,8 @@ SET_SPECS = {
     "945": {"required": ("W06", "W12", "W03"), "key": ("W06", 2)},
     "846": {"required": ("BIA", "LIN"), "key": ("BIA", 3)},
     "947": {"required": ("W15", "W19"), "key": ("W15", 2)},
+    "856": {"required": ("BSN", "HL", "SN1"), "key": ("BSN", 2)},
+    "944": {"required": ("W17", "W07", "W14"), "key": ("W17", 3)},
 }
 
 NUM_RE = re.compile(r"-?(\d+\.?\d*|\.\d+)")
@@ -218,6 +229,45 @@ def check_quantities(set_id, body, add):
             hash_total = num(c.get(2))
             if hash_total is not None and qty_sum is not None and hash_total != qty_sum:
                 add("QTY001", c, f"CTT02 hash total {hash_total} does not equal sum of QTY02 {qty_sum}")
+    elif set_id == "856":
+        hls, lines = segs("HL"), segs("SN1")
+        check_hl_tree(hls, add)
+        for s in lines:
+            check_positive(s, 2, add)
+        qty_sum = total(lines, 2)
+        for c in segs("CTT"):
+            if differs(c.get(1), len(hls)):
+                add("QTY004", c, f"CTT01 says {c.get(1)} HL segments; counted {len(hls)}")
+            hash_total = num(c.get(2))
+            if hash_total is not None and qty_sum is not None and hash_total != qty_sum:
+                add("QTY001", c, f"CTT02 hash total {hash_total} does not equal sum of SN102 {qty_sum}")
+    elif set_id == "944":
+        lines = segs("W07")
+        for s in lines:
+            check_positive(s, 1, add)
+        line_sum = total(lines, 1)
+        for t in segs("W14"):
+            expected = num(t.get(1))
+            if line_sum is not None and expected is not None and line_sum != expected:
+                add("QTY001", t, f"W1401 total {expected} does not equal sum of W0701 lines {line_sum}")
+
+
+def check_positive(seg, pos, add):
+    value = num(seg.get(pos))
+    if value is not None and value <= 0:
+        add("QTY005", seg, f"{seg.id}{pos:02d} quantity is {value}")
+
+
+def check_hl_tree(hls, add):
+    """HL01 must count 1, 2, 3...; HL02 must name an earlier HL01."""
+    seen = set()
+    for n, hl in enumerate(hls, 1):
+        hl_id, parent = hl.get(1).strip(), hl.get(2).strip()
+        if hl_id != str(n):
+            add("HL001", hl, f"HL01 is '{hl_id}'; expected {n}")
+        if parent and parent not in seen:
+            add("HL001", hl, f"HL02 parent '{parent}' is not an earlier HL")
+        seen.add(hl_id)
 
 
 def check_transaction(st, body, add, note_doc):
@@ -237,14 +287,20 @@ def check_transaction(st, body, add, note_doc):
     check_quantities(set_id, body, add)
 
 
-def validate(sources):
-    """Validate a list of (file name, text). Return a list of Finding."""
+def validate(sources, config=None):
+    """Validate a list of (file name, text). Return a list of Finding.
+
+    config maps rule ID -> (enabled, severity); see rules_config.load_config.
+    """
+    config = config or {}
     findings = []
     seen_isa, seen_docs = {}, {}
     for name, text in sources:
         def add(rule, seg, message):
-            findings.append(Finding(rule, RULES[rule][0], name,
-                                    seg.pos if seg else 0, seg.id if seg else "", message))
+            enabled, severity = config.get(rule, (True, RULES[rule][0]))
+            if enabled:
+                findings.append(Finding(rule, severity, name,
+                                        seg.pos if seg else 0, seg.id if seg else "", message))
 
         def note_isa(seg):
             ctl = seg.get(13).strip()

@@ -1,7 +1,7 @@
 """Build synthetic X12 interchanges for samples and tests. All data is fake."""
 import copy
 
-FUNC_IDS = {"940": "OW", "945": "SW", "846": "IB", "947": "AW", "997": "FA"}
+FUNC_IDS = {"940": "OW", "945": "SW", "846": "IB", "947": "AW", "856": "SH", "944": "RE", "997": "FA"}
 
 # Clean transaction bodies (segments between ST and SE).
 SAMPLE_BODIES = {
@@ -43,6 +43,29 @@ SAMPLE_BODIES = {
         ["W19", "AA", "-3", "EA", "", "VN", "DEMO-SKU-A"],
         ["N9", "LT", "LOT-DEMO-01"],
         ["W19", "AU", "2", "CS", "", "VN", "DEMO-SKU-B"],
+    ],
+    "856": [
+        ["BSN", "00", "SHIP-DEMO-3001", "20261201", "1200"],
+        ["HL", "1", "", "S"],
+        ["TD1", "CTN", "3"],
+        ["N1", "ST", "Acme Distribution", "92", "DEMO-ST-01"],
+        ["HL", "2", "1", "O"],
+        ["PRF", "PO-DEMO-3001"],
+        ["HL", "3", "2", "I"],
+        ["LIN", "", "VN", "DEMO-SKU-A"],
+        ["SN1", "", "10", "EA"],
+        ["HL", "4", "2", "I"],
+        ["LIN", "", "VN", "DEMO-SKU-B"],
+        ["SN1", "", "5", "CS"],
+        ["CTT", "4", "15"],
+    ],
+    "944": [
+        ["W17", "F", "20261201", "RCV-DEMO-4001", "PO-DEMO-4001"],
+        ["N1", "WH", "Demo Warehouse", "92", "DEMO-WH-01"],
+        ["W07", "24", "EA", "", "VN", "DEMO-SKU-A"],
+        ["N9", "LT", "LOT-DEMO-02"],
+        ["W07", "6", "CS", "", "VN", "DEMO-SKU-B"],
+        ["W14", "30"],
     ],
 }
 

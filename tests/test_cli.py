@@ -21,7 +21,7 @@ class CliTests(unittest.TestCase):
     def test_good_folder_exits_zero(self):
         code, out, _ = call(SAMPLES / "good")
         self.assertEqual(code, 0)
-        self.assertIn("4 file(s), 0 error(s), 0 warning(s)", out)
+        self.assertIn("6 file(s), 0 error(s), 0 warning(s)", out)
 
     def test_bad_folder_exits_one(self):
         code, out, _ = call(SAMPLES / "bad")
@@ -48,7 +48,7 @@ class CliTests(unittest.TestCase):
     def test_list_rules(self):
         code, out, _ = call("--list-rules")
         self.assertEqual(code, 0)
-        self.assertEqual(len(out.strip().splitlines()), 18)
+        self.assertEqual(len(out.strip().splitlines()), 21)
 
 
 if __name__ == "__main__":

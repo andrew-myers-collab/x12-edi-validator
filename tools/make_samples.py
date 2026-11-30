@@ -5,7 +5,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from datetime import datetime  # noqa: E402
+
+from x12val.ack import build_997  # noqa: E402
 from x12val.builder import body, find, interchange, serialize  # noqa: E402
+
+ACK_TIME = datetime(2026, 12, 1, 8, 0)  # fixed, so the 997 samples do not change on each run
 
 
 def write(rel, segs):
@@ -16,7 +21,7 @@ def write(rel, segs):
 
 def main():
     # Good files: one per transaction set.
-    for ctl, set_id in enumerate(("940", "945", "846", "947"), 101):
+    for ctl, set_id in enumerate(("940", "945", "846", "947", "856", "944"), 101):
         write(f"good/{set_id}_good.edi", interchange(ctl, [(set_id, body(set_id))]))
 
     # 940: total mismatch (QTY001), bad SE count (ENV007), bad IEA02 (ENV002).
@@ -66,6 +71,44 @@ def main():
 
     # 997 acknowledgment: not a supported set (TXN002 warning).
     write("bad/997_unsupported.edi", interchange(206, [("997", [["AK1", "OW", "201"], ["AK9", "A", "1", "1", "1"]])]))
+
+    # 856: HL01 out of sequence (HL001), CTT01 HL count (QTY004), CTT02 hash total (QTY001).
+    b = body("856")
+    find(b, "BSN")[2] = "SHIP-DEMO-3002"
+    find(b, "HL", 3)[1] = "5"
+    find(b, "CTT")[1] = "3"
+    find(b, "CTT")[2] = "16"
+    write("bad/856_bad.edi", interchange(207, [("856", b)]))
+
+    # 944: zero received quantity (QTY005 warning) and W14 total (QTY001).
+    b = body("944")
+    find(b, "W17")[3] = "RCV-DEMO-4002"
+    find(b, "W07")[1] = "0"
+    write("bad/944_bad.edi", interchange(208, [("944", b)]))
+
+    # Examples outside samples/, so the folder demo does not pick them up.
+    # 997 acknowledgments for one good and two bad files.
+    for n, rel in enumerate(("good/944_good.edi", "bad/945_bad.edi", "bad/856_bad.edi"), 901):
+        src = ROOT / "samples" / rel
+        text, _ = build_997(f"samples/{rel}", src.read_text(encoding="utf-8"), n, now=ACK_TIME)
+        out = ROOT / "examples" / "ack" / (src.stem + ".997")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8", newline="\n")
+
+    # Two versions of one 945 for the diff command: v2 is a resend with one changed line.
+    write_example("diff/945_v1.edi", interchange(301, [("945", body("945"))]))
+    b = body("945")
+    find(b, "W12", 1)[3] = "3"
+    find(b, "W12", 1)[4] = "2"
+    find(b, "W03")[1] = "13"
+    b.insert(7, ["N9", "LT", "LOT-DEMO-02"])
+    write_example("diff/945_v2.edi", interchange(302, [("945", b)]))
+
+
+def write_example(rel, segs):
+    path = ROOT / "examples" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(serialize(segs), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ def setval(seg_id, pos, value, nth=0):
 
 class CleanBaseline(unittest.TestCase):
     def test_clean_sets_have_no_findings(self):
-        for set_id in ("940", "945", "846", "947"):
+        for set_id in ("940", "945", "846", "947", "856", "944"):
             with self.subTest(set_id=set_id):
                 self.assertEqual(run(build(set_id)), [])
 
@@ -166,6 +166,69 @@ class QuantityRules(unittest.TestCase):
     def test_qty003_846_line_count(self):
         self.assertEqual(rules(run(build("846", edit_body=setval("CTT", 1, "3")))), {"QTY003"})
 
+    def test_qty001_856_hash_total(self):
+        found = run(build("856", edit_body=setval("CTT", 2, "14")))
+        self.assertEqual(rules(found), {"QTY001"})
+        self.assertIn("SN102 15", found[0].message)
+
+    def test_qty001_856_no_hash_total_is_allowed(self):
+        self.assertEqual(run(build("856", edit_body=setval("CTT", 2, ""))), [])
+
+    def test_qty001_944_total(self):
+        found = run(build("944", edit_body=setval("W14", 1, "31")))
+        self.assertEqual(rules(found), {"QTY001"})
+        self.assertIn("W0701 lines 30", found[0].message)
+
+    def test_qty004_856_hl_count(self):
+        found = run(build("856", edit_body=setval("CTT", 1, "2")))
+        self.assertEqual(rules(found), {"QTY004"})
+        self.assertIn("counted 4", found[0].message)
+
+    def test_qty005_944_zero_received(self):
+        def zero(b):
+            find(b, "W07")[1] = "0"
+            find(b, "W14")[1] = "6"
+        found = run(build("944", edit_body=zero))
+        self.assertEqual(rules(found), {"QTY005"})
+        self.assertEqual(found[0].severity, "warning")
+
+    def test_qty005_856_negative_shipped(self):
+        def neg(b):
+            find(b, "SN1", 1)[2] = "-5"
+            find(b, "CTT")[2] = "5"
+        self.assertEqual(rules(run(build("856", edit_body=neg))), {"QTY005"})
+
+    def test_hl001_bad_sequence(self):
+        found = run(build("856", edit_body=setval("HL", 1, "7", nth=2)))
+        self.assertEqual(rules(found), {"HL001"})
+        self.assertIn("expected 3", found[0].message)
+
+    def test_hl001_unknown_parent(self):
+        found = run(build("856", edit_body=setval("HL", 2, "9", nth=3)))
+        self.assertEqual(rules(found), {"HL001"})
+        self.assertIn("parent '9'", found[0].message)
+
+    def test_hl001_forward_parent(self):
+        # HL 2 names HL 3 as parent before HL 3 exists.
+        self.assertEqual(rules(run(build("856", edit_body=setval("HL", 2, "3", nth=1)))), {"HL001"})
+
+
+class NewSets(unittest.TestCase):
+    def test_856_and_944_mandatory_segments(self):
+        for set_id, seg_id in (("856", "SN1"), ("944", "W14")):
+            with self.subTest(set_id=set_id):
+                found = run(build(set_id, edit_body=lambda b: [s for s in b if s[0] != seg_id]))
+                self.assertIn("TXN001", rules(found))
+
+    def test_856_and_944_duplicate_keys(self):
+        for set_id in ("856", "944"):
+            with self.subTest(set_id=set_id):
+                self.assertEqual(rules(run(build(set_id, control=1), build(set_id, control=2))), {"DUP001"})
+
+    def test_944_short_w07(self):
+        found = run(build("944", edit_body=setval("W07", 5, "")))
+        self.assertEqual(rules(found), {"SEG001"})
+
 
 class Coverage(unittest.TestCase):
     def test_every_rule_has_a_test(self):
@@ -182,7 +245,7 @@ class SampleFiles(unittest.TestCase):
 
     def test_good_samples_are_clean(self):
         sources = self.load("good")
-        self.assertEqual(len(sources), 4)
+        self.assertEqual(len(sources), 6)
         self.assertEqual(validate(sources), [])
 
     def test_bad_samples(self):
@@ -198,6 +261,8 @@ class SampleFiles(unittest.TestCase):
             "846_bad.edi": {"SEG001", "QTY003", "ENV006"},
             "947_bad.edi": {"TXN001", "SEG003", "ENV004", "ENV003"},
             "997_unsupported.edi": {"TXN002"},
+            "856_bad.edi": {"HL001", "QTY004", "QTY001"},
+            "944_bad.edi": {"QTY005", "QTY001"},
         }
         self.assertEqual(by_file, expected)
         self.assertEqual(set().union(*expected.values()), set(RULES))

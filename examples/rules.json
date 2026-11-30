@@ -1,0 +1,7 @@
+{
+  "rules": {
+    "QTY005": {"severity": "error"},
+    "DUP001": {"severity": "warning"},
+    "TXN002": {"enabled": false}
+  }
+}
