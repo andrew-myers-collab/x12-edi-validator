@@ -83,10 +83,10 @@ def isa_value(isa, pos, default):
     return value or default
 
 
-def build_997(name, text, control=1, config=None, now=None):
+def build_997(name, text, control=1, config=None, now=None, codes=None):
     """Return (997 text, list of AK9 statuses). Raise ValueError when the file has no GS group."""
     segments, _ = parse_text(text)
-    findings = validate([(name, text)], config)
+    findings = validate([(name, text)], config, codes)
     groups = groups_in(segments)
     if not groups:
         raise ValueError(f"{name}: no functional group (GS) found; nothing to acknowledge")

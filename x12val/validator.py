@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
+from . import codes as codelib
 from .parser import parse_text
 
 # Rule ID -> (severity, description)
@@ -28,6 +29,11 @@ RULES = {
     "QTY004": ("error", "856 CTT01 does not equal the number of HL segments."),
     "QTY005": ("warning", "856 SN102 or 944 W0701 quantity is zero or negative."),
     "HL001": ("error", "856 HL01 is not in sequence from 1, or HL02 names a parent HL that does not come before it."),
+    "COD001": ("error", "A coded element holds a value that is not in its code list."),
+    "DAT001": ("error", "A date element is not a real calendar date, or a time element is not HHMM or HHMMSS."),
+    "LEN001": ("warning", "An element is shorter or longer than its length limits."),
+    "ORD001": ("error", "A segment is out of order in its transaction set."),
+    "HL002": ("error", "856 HL03 levels do not follow the order S, O, P, I down the parent chain."),
 }
 
 # Segment ID -> (mandatory element positions, numeric element positions).
@@ -69,6 +75,50 @@ SET_SPECS = {
     "856": {"required": ("BSN", "HL", "SN1"), "key": ("BSN", 2)},
     "944": {"required": ("W17", "W07", "W14"), "key": ("W17", 3)},
 }
+
+# Segment ID -> {element position: (min length, max length)}. Numeric length counts digits only.
+# Date and time elements are left out; DAT001 checks them.
+LENGTHS = {
+    "ST": {1: (3, 3), 2: (4, 9)},
+    "SE": {1: (1, 10), 2: (4, 9)},
+    "GS": {1: (2, 2), 2: (2, 15), 3: (2, 15), 6: (1, 9), 7: (1, 2), 8: (1, 12)},
+    "GE": {1: (1, 6), 2: (1, 9)},
+    "IEA": {1: (1, 5), 2: (9, 9)},
+    "N1": {1: (2, 3), 2: (1, 60)},
+    "LX": {1: (1, 6)},
+    "W05": {1: (1, 2), 2: (1, 22), 3: (1, 22)},
+    "W06": {1: (1, 2), 2: (1, 22), 4: (1, 30)},
+    "W01": {1: (1, 10)},
+    "W12": {1: (2, 2), 2: (1, 10), 3: (1, 10), 4: (1, 10)},
+    "W76": {1: (1, 10)},
+    "W03": {1: (1, 9)},
+    "BIA": {1: (2, 2), 2: (2, 2), 3: (1, 30)},
+    "QTY": {1: (2, 2), 2: (1, 15)},
+    "CTT": {1: (1, 6), 2: (1, 10)},
+    "W15": {2: (1, 30)},
+    "W19": {2: (1, 10)},
+    "BSN": {1: (2, 2), 2: (1, 30)},
+    "HL": {1: (1, 12), 2: (1, 12), 3: (1, 2)},
+    "SN1": {2: (1, 10)},
+    "W17": {1: (1, 1), 3: (1, 22)},
+    "W07": {1: (1, 10)},
+    "W14": {1: (1, 10)},
+}
+
+# Set ID -> {segment ID: rank}. A segment with a lower rank than an earlier segment is out of
+# order. Segments with the same rank (a loop) may repeat in any order. Other segments are ignored.
+SET_ORDER = {
+    "940": {"W05": 0, "N1": 1, "N3": 1, "N4": 1, "G62": 2, "LX": 3, "W01": 3, "W76": 4},
+    "945": {"W06": 0, "N1": 1, "G62": 2, "W27": 3, "LX": 4, "W12": 4, "N9": 4, "W03": 5},
+    "846": {"BIA": 0, "LIN": 1, "QTY": 1, "CTT": 2},
+    "947": {"W15": 0, "N1": 1, "W19": 2, "N9": 2},
+    "856": {"BSN": 0, "HL": 1, "TD1": 1, "N1": 1, "PRF": 1, "LIN": 1, "SN1": 1, "CTT": 2},
+    "944": {"W17": 0, "N1": 1, "W07": 2, "N9": 2, "W14": 3},
+}
+
+# Parent level -> allowed child levels, for HL03. A top-level HL must be S.
+HL_LEVELS = {"S": ("O",), "O": ("P", "I"), "P": ("I",), "I": ()}
+KNOWN_LEVELS = ("S", "O", "P", "I")
 
 NUM_RE = re.compile(r"-?(\d+\.?\d*|\.\d+)")
 
@@ -112,6 +162,52 @@ def check_elements(seg, add):
         value = seg.get(p).strip()
         if value and num(value) is None:
             add("SEG003", seg, f"{seg.id}{p:02d} value '{value}' is not a number")
+
+
+def check_values(seg, add, lists):
+    """COD001, DAT001, and LEN001 checks on one segment. Empty elements are skipped."""
+    sid = seg.id
+    for (cid, pos), list_name in codelib.CODED_ELEMENTS.items():
+        value = seg.get(pos).strip() if cid == sid else ""
+        if value and value not in lists[list_name]:
+            add("COD001", seg, f"{sid}{pos:02d} value '{value}' is not in code list {list_name}")
+    for (did, pos), digits in codelib.DATE_ELEMENTS.items():
+        value = seg.get(pos).strip() if did == sid else ""
+        if value and not codelib.valid_date(value, digits):
+            form = "YYMMDD" if digits == 6 else "CCYYMMDD"
+            add("DAT001", seg, f"{sid}{pos:02d} value '{value}' is not a valid date ({form})")
+    for pos in (p for tid, p in codelib.TIME_ELEMENTS if tid == sid):
+        value = seg.get(pos).strip()
+        if value and not codelib.valid_time(value):
+            add("DAT001", seg, f"{sid}{pos:02d} value '{value}' is not a valid time (HHMM or HHMMSS)")
+    numeric = SEGMENT_SPECS.get(sid, ((), ()))[1]
+    for pos, (low, high) in LENGTHS.get(sid, {}).items():
+        value = seg.get(pos).strip()
+        if not value:
+            continue
+        if pos in numeric:
+            if num(value) is None:
+                continue  # SEG003 reports it
+            size = len(value.replace("-", "").replace(".", ""))
+        else:
+            size = len(value)
+        if size < low or size > high:
+            limit = str(low) if low == high else f"{low} to {high}"
+            add("LEN001", seg, f"{sid}{pos:02d} value '{value}' has length {size}; the limit is {limit}")
+
+
+def check_order(set_id, body, add):
+    """ORD001: report the first segment that comes before one that must precede it."""
+    ranks = SET_ORDER.get(set_id, {})
+    latest = None
+    for seg in body:
+        rank = ranks.get(seg.id)
+        if rank is None:
+            continue
+        if latest and rank < ranks[latest.id]:
+            add("ORD001", seg, f"{seg.id} must come before {latest.id} (segment {latest.pos}) in a {set_id} transaction set")
+            return
+        latest = seg
 
 
 def differs(value, expected):
@@ -198,7 +294,9 @@ def walk_envelope(segments, add, note_isa):
     return txns
 
 
-def check_quantities(set_id, body, add):
+def check_quantities(set_id, body, add, options=None):
+    options = options or {}
+
     def segs(sid):
         return [s for s in body if s.id == sid]
 
@@ -232,12 +330,16 @@ def check_quantities(set_id, body, add):
     elif set_id == "856":
         hls, lines = segs("HL"), segs("SN1")
         check_hl_tree(hls, add)
+        check_hl_levels(hls, add)
+        item_only = options.get("QTY004", {}).get("count") == "item"
+        counted = [h for h in hls if h.get(3).strip() == "I"] if item_only else hls
         for s in lines:
             check_positive(s, 2, add)
         qty_sum = total(lines, 2)
         for c in segs("CTT"):
-            if differs(c.get(1), len(hls)):
-                add("QTY004", c, f"CTT01 says {c.get(1)} HL segments; counted {len(hls)}")
+            if differs(c.get(1), len(counted)):
+                kind = "item-level HL segments" if item_only else "HL segments"
+                add("QTY004", c, f"CTT01 says {c.get(1)} {kind}; counted {len(counted)}")
             hash_total = num(c.get(2))
             if hash_total is not None and qty_sum is not None and hash_total != qty_sum:
                 add("QTY001", c, f"CTT02 hash total {hash_total} does not equal sum of SN102 {qty_sum}")
@@ -270,7 +372,22 @@ def check_hl_tree(hls, add):
         seen.add(hl_id)
 
 
-def check_transaction(st, body, add, note_doc):
+def check_hl_levels(hls, add):
+    """HL03 must run S, O, P, I down the parent chain. Unknown levels and parents are skipped."""
+    levels = {}
+    for hl in hls:
+        hl_id, parent, level = hl.get(1).strip(), hl.get(2).strip(), hl.get(3).strip()
+        if not parent:
+            if level in KNOWN_LEVELS and level != "S":
+                add("HL002", hl, f"HL03 level '{level}' is at the top of the hierarchy; it must be S")
+        elif parent in levels:
+            parent_level = levels[parent]
+            if parent_level in HL_LEVELS and level in KNOWN_LEVELS and level not in HL_LEVELS[parent_level]:
+                add("HL002", hl, f"HL03 level '{level}' is not allowed under level '{parent_level}'; order is S, O, P, I")
+        levels[hl_id] = level
+
+
+def check_transaction(st, body, add, note_doc, options=None):
     set_id = st.get(1).strip()
     spec = SET_SPECS.get(set_id)
     if not spec:
@@ -284,15 +401,19 @@ def check_transaction(st, body, add, note_doc):
     key_seg = next((s for s in body if s.id == key_id), None)
     if key_seg and key_seg.get(key_pos).strip():
         note_doc(set_id, key_seg.get(key_pos).strip(), key_seg)
-    check_quantities(set_id, body, add)
+    check_quantities(set_id, body, add, options)
+    check_order(set_id, body, add)
 
 
-def validate(sources, config=None):
+def validate(sources, config=None, codes=None):
     """Validate a list of (file name, text). Return a list of Finding.
 
     config maps rule ID -> (enabled, severity); see rules_config.load_config.
+    codes maps a code list name to a set of codes; see codes.load_codes.
     """
     config = config or {}
+    options = getattr(config, "options", {})
+    lists = codes or codelib.default_lists()
     findings = []
     seen_isa, seen_docs = {}, {}
     for name, text in sources:
@@ -321,8 +442,9 @@ def validate(sources, config=None):
             add("ENV001", None, isa_problem)
         for seg in segments:
             check_elements(seg, add)
+            check_values(seg, add, lists)
         for st, body in walk_envelope(segments, add, note_isa):
-            check_transaction(st, body, add, note_doc)
+            check_transaction(st, body, add, note_doc, options)
         # Report each file in segment order.
         findings[start:] = sorted(findings[start:], key=lambda f: f.segment)
     return findings

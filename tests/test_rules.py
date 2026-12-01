@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 
 from x12val.builder import body, find, interchange, serialize
+from x12val.codes import default_lists, parse_codes
+from x12val.rules_config import parse_config
 from x12val.validator import RULES, validate
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
@@ -230,9 +232,213 @@ class NewSets(unittest.TestCase):
         self.assertEqual(rules(found), {"SEG001"})
 
 
+def pair(found):
+    return [(f.rule, f.segment_id) for f in found]
+
+
+def swap_ends(b):
+    b[0], b[-1] = b[-1], b[0]
+
+
+class CodeAndDateRules(unittest.TestCase):
+    def test_cod001_unit_of_measure(self):
+        self.assertEqual(run(build("940", edit_body=setval("W01", 2, "CA"))), [])
+        found = run(build("940", edit_body=setval("W01", 2, "XX")))
+        self.assertEqual(pair(found), [("COD001", "W01")])
+        self.assertIn("code list UOM", found[0].message)
+
+    def test_cod001_entity_code(self):
+        for good in ("ST", "SF", "BT"):
+            self.assertEqual(run(build("940", edit_body=setval("N1", 1, good))), [])
+        self.assertEqual(rules(run(build("940", edit_body=setval("N1", 1, "ZZ")))), {"COD001"})
+
+    def test_cod001_purpose_code(self):
+        self.assertEqual(run(build("846", edit_body=setval("BIA", 1, "05"))), [])
+        self.assertEqual(rules(run(build("846", edit_body=setval("BIA", 1, "99")))), {"COD001"})
+
+    def test_cod001_empty_optional_element_passes(self):
+        # W1206 (unit of measure) is optional in the spec table.
+        self.assertEqual(run(build("945", edit_body=setval("W12", 6, "", nth=0))), [])
+
+    def test_cod001_uses_added_and_replaced_lists(self):
+        lists = parse_codes({"codes": {"UOM": {"add": ["DZ"]}}})
+        text = build("940", edit_body=setval("W01", 2, "DZ"))
+        self.assertEqual(rules(validate([("a", text)])), {"COD001"})
+        self.assertEqual(validate([("a", text)], codes=lists), [])
+        only = parse_codes({"codes": {"UOM": {"replace": ["CA"]}}})
+        self.assertEqual(rules(validate([("a", build("940"))], codes=only)), {"COD001"})
+        self.assertEqual(set(default_lists()), {"UOM", "N101", "BIA01"})
+
+    def test_dat001_february_30_fails(self):
+        found = run(build("846", edit_body=setval("BIA", 4, "20260230")))
+        self.assertEqual(pair(found), [("DAT001", "BIA")])
+
+    def test_dat001_month_13_fails(self):
+        self.assertEqual(rules(run(build("940", edit_segs=setval("GS", 4, "20261301")))), {"DAT001"})
+
+    def test_dat001_leap_day(self):
+        self.assertEqual(run(build("846", edit_body=setval("BIA", 4, "20240229"))), [])
+        self.assertEqual(rules(run(build("846", edit_body=setval("BIA", 4, "20260229")))), {"DAT001"})
+
+    def test_dat001_isa_date_is_six_digits(self):
+        self.assertEqual(run(build("940", edit_segs=setval("ISA", 9, "240229"))), [])
+        self.assertEqual(rules(run(build("940", edit_segs=setval("ISA", 9, "261331")))), {"DAT001"})
+
+    def test_dat001_bad_length_and_letters_fail(self):
+        for value in ("2026113", "2026-11-30", "2026113A"):
+            with self.subTest(value=value):
+                self.assertEqual(rules(run(build("846", edit_body=setval("BIA", 4, value)))), {"DAT001"})
+
+    def test_dat001_time_elements(self):
+        for good in ("1200", "120000", "2359"):
+            self.assertEqual(run(build("940", edit_segs=setval("GS", 5, good))), [], good)
+        for bad in ("2400", "1260", "12", "120060", "12AB"):
+            with self.subTest(value=bad):
+                self.assertEqual(rules(run(build("940", edit_segs=setval("GS", 5, bad)))), {"DAT001"})
+        self.assertEqual(rules(run(build("940", edit_segs=setval("ISA", 10, "9999")))), {"DAT001"})
+
+    def test_dat001_empty_optional_date_passes(self):
+        self.assertEqual(run(build("940", edit_body=setval("G62", 2, ""))), [])
+
+
+class LengthRules(unittest.TestCase):
+    def test_len001_too_long(self):
+        found = run(build("940", edit_body=setval("W05", 2, "D" * 23)))
+        self.assertEqual(pair(found), [("LEN001", "W05")])
+        self.assertEqual(found[0].severity, "warning")
+        self.assertIn("has length 23", found[0].message)
+
+    def test_len001_too_short(self):
+        found = run(build("846", edit_body=setval("BIA", 2, "M")))
+        self.assertEqual(pair(found), [("LEN001", "BIA")])
+        self.assertIn("has length 1; the limit is 2", found[0].message)
+
+    def test_len001_signed_number_counts_digits_only(self):
+        self.assertEqual(run(build("947", edit_body=setval("W19", 2, "-1234567890"))), [])
+        self.assertEqual(run(build("947", edit_body=setval("W19", 2, "123456789.5"))), [])
+        self.assertEqual(rules(run(build("947", edit_body=setval("W19", 2, "-12345678901")))), {"LEN001"})
+
+    def test_len001_boundary_equal_to_max_passes(self):
+        self.assertEqual(run(build("940", edit_body=setval("W05", 2, "D" * 22))), [])
+        self.assertEqual(run(build("846", edit_body=setval("BIA", 3, "I" * 30))), [])
+
+    def test_len001_config_raises_to_error_or_turns_off(self):
+        text = build("940", edit_body=setval("W05", 2, "D" * 23))
+        cfg = parse_config({"rules": {"LEN001": {"severity": "error"}}})
+        self.assertEqual([(f.rule, f.severity) for f in validate([("a", text)], cfg)], [("LEN001", "error")])
+        off = parse_config({"rules": {"LEN001": {"enabled": False}}})
+        self.assertEqual(validate([("a", text)], off), [])
+
+    def test_len001_skips_non_numbers_and_empty_values(self):
+        # A letter in a number is SEG003 only. An empty optional element is not measured.
+        self.assertEqual(rules(run(build("940", edit_body=setval("W01", 1, "1O")))), {"SEG003"})
+        self.assertEqual(run(build("940", edit_body=setval("W05", 3, ""))), [])
+
+
+class OrderRules(unittest.TestCase):
+    def test_ord001_940_swapped(self):
+        def swap(b):
+            b[0], b[1] = b[1], b[0]
+        self.assertEqual(pair(run(build("940", edit_body=swap))), [("ORD001", "W05")])
+
+    def test_ord001_945_swapped(self):
+        found = run(build("945", edit_body=swap_ends))
+        self.assertEqual(pair(found), [("ORD001", "N1")])
+
+    def test_ord001_846_swapped(self):
+        found = run(build("846", edit_body=swap_ends))
+        self.assertEqual(rules(found), {"ORD001"})
+        self.assertIn("LIN must come before CTT", found[0].message)
+
+    def test_ord001_one_finding_per_set(self):
+        found = run(build("846", edit_body=lambda b: b.reverse()))
+        self.assertEqual([(f.rule, f.segment) for f in found], [("ORD001", 5)])  # the first QTY, not every later segment
+        def swapped(ref):
+            b = body("944")
+            swap_ends(b)
+            find(b, "W17")[3] = ref
+            return b
+        text = serialize(interchange(1, [("944", swapped("RCV-DEMO-4001")), ("944", swapped("RCV-DEMO-4009"))]))
+        self.assertEqual([f.rule for f in run(text)], ["ORD001", "ORD001"])
+
+    def test_ord001_loops_may_repeat(self):
+        def two_parties(b):
+            b[1:1] = [["N1", "SF", "Demo Origin", "92", "DEMO-SF-01"], ["N3", "1 Example Road"]]
+        self.assertEqual(run(build("940", edit_body=two_parties)), [])
+
+    def test_ord001_off_by_config(self):
+        cfg = parse_config({"rules": {"ORD001": {"enabled": False}}})
+        self.assertEqual(validate([("a", build("846", edit_body=swap_ends))], cfg), [])
+
+    def test_ord001_good_856_passes(self):
+        self.assertEqual(run(build("856")), [])
+
+    def test_hl002_item_under_shipment(self):
+        found = run(build("856", edit_body=setval("HL", 2, "1", nth=2)))
+        self.assertEqual(pair(found), [("HL002", "HL")])
+        self.assertIn("'I' is not allowed under level 'S'", found[0].message)
+
+    def test_hl002_top_level_must_be_shipment(self):
+        found = run(build("856", edit_body=setval("HL", 3, "O", nth=0)))
+        self.assertEqual(rules(found), {"HL002"})
+        self.assertIn("must be S", found[0].message)
+
+    def test_hl002_pack_level_is_allowed(self):
+        def with_pack(b):
+            b.insert(6, ["HL", "3", "2", "P"])
+            find(b, "HL", 3)[1:3] = ["4", "3"]
+            find(b, "HL", 4)[1:3] = ["5", "3"]
+            find(b, "CTT")[1] = "5"
+        self.assertEqual(run(build("856", edit_body=with_pack)), [])
+
+    def test_hl002_pack_under_item_fails(self):
+        def pack_under_item(b):
+            find(b, "HL", 3)[2:4] = ["3", "P"]
+        found = run(build("856", edit_body=pack_under_item))
+        self.assertEqual(rules(found), {"HL002"})
+        self.assertIn("'P' is not allowed under level 'I'", found[0].message)
+
+    def test_hl002_leaves_hl001_alone(self):
+        self.assertEqual(rules(run(build("856", edit_body=setval("HL", 1, "7", nth=2)))), {"HL001"})
+        self.assertEqual(rules(run(build("856", edit_body=setval("HL", 2, "9", nth=3)))), {"HL001"})
+
+    def test_hl002_off_by_config(self):
+        cfg = parse_config({"rules": {"HL002": {"enabled": False}}})
+        self.assertEqual(validate([("a", build("856", edit_body=setval("HL", 2, "1", nth=2)))], cfg), [])
+
+
+class CountMode(unittest.TestCase):
+    ITEM_ONLY = {"options": {"QTY004": {"count": "item"}}}
+
+    def test_qty004_default_mode_is_unchanged(self):
+        text = build("856", edit_body=setval("CTT", 1, "2"))
+        self.assertEqual(rules(run(text)), {"QTY004"})
+        explicit = parse_config({"options": {"QTY004": {"count": "all"}}})
+        self.assertEqual([f.message for f in validate([("a", text)], explicit)], [f.message for f in run(text)])
+
+    def test_qty004_item_mode_counts_item_levels(self):
+        cfg = parse_config(self.ITEM_ONLY)
+        self.assertEqual(validate([("a", build("856", edit_body=setval("CTT", 1, "2")))], cfg), [])
+        found = validate([("a", build("856"))], cfg)  # CTT01 is 4, item count is 2
+        self.assertEqual(rules(found), {"QTY004"})
+        self.assertEqual(found[0].message, "CTT01 says 4 item-level HL segments; counted 2")
+
+    def test_qty004_bad_option_value(self):
+        for data in ({"options": {"QTY004": {"count": "some"}}}, {"options": {"QTY004": {"x": 1}}},
+                     {"options": {"HL001": {}}}, {"options": "all"}):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                parse_config(data)
+
+    def test_options_keep_rule_settings(self):
+        cfg = parse_config(self.ITEM_ONLY)
+        self.assertEqual(cfg["QTY004"], (True, "error"))
+        self.assertEqual(cfg.options, {"QTY004": {"count": "item"}})
+
+
 class Coverage(unittest.TestCase):
     def test_every_rule_has_a_test(self):
-        names = {n for cls in (EnvelopeRules, SegmentRules, TransactionRules, QuantityRules)
+        names = {n for cls in (EnvelopeRules, SegmentRules, TransactionRules, QuantityRules,
+                               CodeAndDateRules, LengthRules, OrderRules)
                  for n in dir(cls) if n.startswith("test_")}
         for rule in RULES:
             with self.subTest(rule=rule):
@@ -263,6 +469,9 @@ class SampleFiles(unittest.TestCase):
             "997_unsupported.edi": {"TXN002"},
             "856_bad.edi": {"HL001", "QTY004", "QTY001"},
             "944_bad.edi": {"QTY005", "QTY001"},
+            "940_codes_bad.edi": {"COD001", "DAT001", "LEN001"},
+            "856_levels_bad.edi": {"HL002"},
+            "944_order_bad.edi": {"ORD001"},
         }
         self.assertEqual(by_file, expected)
         self.assertEqual(set().union(*expected.values()), set(RULES))

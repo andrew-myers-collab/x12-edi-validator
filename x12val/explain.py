@@ -65,6 +65,19 @@ EXPLAIN = {
                        ("W14", 0, ["W14", "30"], ["W14", "6"])], None),
     "HL001": ("A broken HL tree puts items under the wrong order or pack, or under no parent at all.",
               "856", [("HL", 3, ["HL", "4", "2", "I"], ["HL", "4", "9", "I"])], None),
+    "COD001": ("A code the partner does not know can reject the line or map to the wrong unit.",
+               "940", [("W01", 0, ["W01", "10", "EA", "", "VN", "DEMO-SKU-A"],
+                        ["W01", "10", "XX", "", "VN", "DEMO-SKU-A"])], None),
+    "DAT001": ("A date such as February 30 passes a length check but no system can post it.",
+               "846", [("BIA", 0, ["BIA", "00", "MM", "INV-DEMO-1001", "20261130"],
+                        ["BIA", "00", "MM", "INV-DEMO-1001", "20260230"])], None),
+    "LEN001": ("Some receivers truncate or reject a value that is longer than the element allows.",
+               "940", [("W05", 0, ["W05", "N", "DEMO-1001", "PO-DEMO-1001"],
+                        ["W05", "N", "DEMO-1001-EXTRA-LONG-VALUE", "PO-DEMO-1001"])], None),
+    "ORD001": ("The receiver reads segments in order. Here a W14 total comes before the W07 lines it totals.",
+               "944", [("N1", 0, ["N1", "WH", "Demo Warehouse", "92", "DEMO-WH-01"], ["W14", "30"])], None),
+    "HL002": ("Item level (I) must sit under an order (O) or pack (P), not directly under the shipment (S).",
+              "856", [("HL", 2, ["HL", "3", "2", "I"], ["HL", "3", "1", "I"])], None),
 }
 
 

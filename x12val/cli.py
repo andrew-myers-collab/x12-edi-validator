@@ -54,6 +54,18 @@ def get_config(path):
         return None, 2
 
 
+def get_codes(path):
+    """Return (code lists, None) or (None, exit code) after it prints the problem."""
+    if not path:
+        return None, None
+    from .codes import load_codes
+    try:
+        return load_codes(path), None
+    except (OSError, ValueError) as exc:
+        print(f"x12val: codes config: {exc}", file=sys.stderr)
+        return None, 2
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] in COMMANDS:
@@ -69,10 +81,14 @@ def cmd_validate(argv):
     ap.add_argument("--format", choices=["text", "json", "junit", "html"], default="text")
     ap.add_argument("--list-rules", action="store_true", help="print the rule catalog and exit")
     ap.add_argument("--rules-config", metavar="JSON", help="JSON file that enables, disables, or re-grades rules")
+    ap.add_argument("--codes-config", metavar="JSON", help="JSON file that adds or replaces codes in the code lists")
     ap.add_argument("-o", "--output", metavar="FILE", help="write the report to FILE (UTF-8) in place of stdout")
     args = ap.parse_args(argv)
 
     config, code = get_config(args.rules_config)
+    if code:
+        return code
+    codes, code = get_codes(args.codes_config)
     if code:
         return code
     if args.list_rules:
@@ -96,7 +112,7 @@ def cmd_validate(argv):
 
     sources = [(f.as_posix(), read(f)) for f in files]
     names = [name for name, _ in sources]
-    findings = validate(sources, config)
+    findings = validate(sources, config, codes)
     errors = sum(f.severity == "error" for f in findings)
     warnings = len(findings) - errors
 
@@ -128,9 +144,13 @@ def cmd_ack(argv):
     ap.add_argument("file")
     ap.add_argument("--control", type=int, default=1, help="ISA13/GS06 control number of the 997 (default 1)")
     ap.add_argument("--rules-config", metavar="JSON")
+    ap.add_argument("--codes-config", metavar="JSON")
     ap.add_argument("-o", "--output", metavar="FILE")
     args = ap.parse_args(argv)
     config, code = get_config(args.rules_config)
+    if code:
+        return code
+    codes, code = get_codes(args.codes_config)
     if code:
         return code
     if not 0 < args.control < 10 ** 9:
@@ -138,7 +158,7 @@ def cmd_ack(argv):
         return 2
     from .ack import build_997
     try:
-        text, statuses = build_997(Path(args.file).as_posix(), read(args.file), args.control, config)
+        text, statuses = build_997(Path(args.file).as_posix(), read(args.file), args.control, config, codes=codes)
     except OSError:
         print(f"x12val: cannot read file: {args.file}", file=sys.stderr)
         return 2

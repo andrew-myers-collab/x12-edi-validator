@@ -13,6 +13,7 @@ cd x12-edi-validator
 py -3 -m x12val samples                 # demo: good and bad sample files
 py -3 -m x12val --format json samples/bad/846_bad.edi
 py -3 -m x12val --list-rules
+py -3 -m x12val --codes-config examples/codes.json samples/bad/940_codes_bad.edi
 py -3 -m x12val explain QTY001
 py -3 -m x12val ack samples/bad/945_bad.edi
 py -3 -m x12val diff --ignore-control examples/diff/945_v1.edi examples/diff/945_v2.edi
@@ -77,6 +78,11 @@ JSON output (`--format json`) has the same findings plus a summary:
 | QTY004 | error | 856 CTT01 does not equal the number of HL segments. |
 | QTY005 | warning | 856 SN102 or 944 W0701 quantity is zero or negative. |
 | HL001 | error | 856 HL01 is not in sequence from 1, or HL02 names a parent HL that does not come before it. |
+| COD001 | error | A coded element holds a value that is not in its code list (unit of measure, N101, BIA01). |
+| DAT001 | error | A date element is not a real calendar date, or a time element is not HHMM or HHMMSS. |
+| LEN001 | warning | An element is shorter or longer than its length limits. |
+| ORD001 | error | A segment is out of order in its transaction set (one finding per set). |
+| HL002 | error | 856 HL03 levels do not follow the order S, O, P, I down the parent chain. |
 
 QTY001 also covers 856 (CTT02 hash total vs sum of SN102, when CTT02 is sent) and 944 (W1401 vs sum of W0701).
 
@@ -93,6 +99,34 @@ samples/bad/856_bad.edi: seg 16 CTT: ERROR QTY001: CTT02 hash total 16 does not 
 samples/bad/944_bad.edi: seg 6 W07: WARNING QTY005: W0701 quantity is 0
 samples/bad/944_bad.edi: seg 9 W14: ERROR QTY001: W1401 total 30 does not equal sum of W0701 lines 6
 ```
+
+## Code lists, dates, lengths, and order (COD001, DAT001, LEN001, ORD001, HL002)
+
+These rules apply to every file. All five can be turned off or re-graded with `--rules-config`.
+
+- **COD001** checks a non-empty coded element against a small list in `x12val/codes.py`: unit of measure (W0102, W1206, W0702, W1903, SN103, QTY03; `EA CA CS PL BX`), N101 (`ST SF BT WH`), and BIA01 (`00 05`). The lists hold the codes the synthetic samples use. They are a starter set, not a copy of an X12 code list. `CS` and `WH` are in the lists because the samples use them.
+- **DAT001** checks date elements with `datetime.date` (CCYYMMDD; ISA09 is YYMMDD) and time elements (HHMM or HHMMSS). Elements checked: ISA09, ISA10, GS04, GS05, BIA04, W0603, W1702, W1501, BSN03, BSN04, G6202. An empty optional element passes. A date element in this tool's sample layout is not always at the position a published guide uses; the table is `DATE_ELEMENTS` in `codes.py`.
+- **LEN001** (warning) compares each listed element with its minimum and maximum length (table `LENGTHS` in `validator.py`). Numeric elements count digits only, so `-12.5` has length 3. Date and time elements are left to DAT001.
+- **ORD001** uses one rank table per set (`SET_ORDER`). It reports the first segment that comes before a segment that must precede it, once per transaction set. Segments of one loop share a rank, so repeated N1/N3/N4 or LX/W01 loops are fine. Segments not in the table are ignored.
+- **HL002** checks HL03 down the parent chain: no parent means `S`, `S` holds `O`, `O` holds `P` or `I`, `P` holds `I`. Other level codes and unknown parents are skipped (HL001 reports an unknown parent).
+
+`--codes-config JSON` adds or replaces codes. It applies to validation and to `ack`. Lists are `UOM`, `N101`, and `BIA01`. An unknown list, an unknown key, or a bad value stops the run with exit code 2.
+
+```json
+{"codes": {"UOM": {"add": ["DZ"]}, "N101": {"replace": ["ST", "SF"]}}}
+```
+
+```
+> py -3 -m x12val samples/bad/940_codes_bad.edi samples/bad/856_levels_bad.edi samples/bad/944_order_bad.edi
+samples/bad/940_codes_bad.edi: seg 4 W05: WARNING LEN001: W0502 value 'DEMO-2006-EXTRA-LONG-VALUE' has length 26; the limit is 1 to 22
+samples/bad/940_codes_bad.edi: seg 8 G62: ERROR DAT001: G6202 value '20260230' is not a valid date (CCYYMMDD)
+samples/bad/940_codes_bad.edi: seg 10 W01: ERROR COD001: W0102 value 'XX' is not in code list UOM
+samples/bad/856_levels_bad.edi: seg 10 HL: ERROR HL002: HL03 level 'I' is not allowed under level 'S'; order is S, O, P, I
+samples/bad/944_order_bad.edi: seg 8 N1: ERROR ORD001: N1 must come before W07 (segment 7) in a 944 transaction set
+3 file(s), 4 error(s), 1 warning(s)
+```
+
+The layout is a synthetic 4010-style layout. This tool makes no claim about 5010 or later releases.
 
 ## Rule configuration (`--rules-config`)
 
@@ -117,6 +151,14 @@ samples/bad/944_bad.edi: seg 9 W14: ERROR QTY001: W1401 total 30 does not equal 
 
 With a config, `--list-rules` shows the effective severity, or `off`. The config also applies to `ack` and to the JUnit report.
 
+Some rules have options in an `"options"` object. An unknown rule, an unknown option, or a bad value stops the run with exit code 2.
+
+```json
+{"options": {"QTY004": {"count": "item"}}}
+```
+
+`QTY004` `count`: `all` (default) counts every HL segment in the 856. `item` counts only HL segments with HL03 = `I`, for partners that count item levels only. The message then reads `item-level HL segments`.
+
 ## Report formats (`--format junit|html`, `-o FILE`)
 
 - `--format junit` writes one `<testsuite>` per file and one `<testcase>` per enabled rule. An error finding is a `<failure>`. A warning keeps the test passing and goes to `<system-out>`. CI servers can show the file as a test report.
@@ -124,8 +166,8 @@ With a config, `--list-rules` shows the effective severity, or `off`. The config
 - `-o FILE` writes any format to a UTF-8 file. Use it in place of `>` on Windows PowerShell 5.1, which writes UTF-16.
 
 ```xml
-<testsuites name="x12val" tests="21" failures="1" errors="0">
-  <testsuite name="samples/bad/944_bad.edi" tests="21" failures="1" errors="0">
+<testsuites name="x12val" tests="26" failures="1" errors="0">
+  <testsuite name="samples/bad/944_bad.edi" tests="26" failures="1" errors="0">
     <testcase classname="samples/bad/944_bad.edi" name="ENV001 ISA header is missing or is not the fixed 106-character length." />
 ```
 
@@ -202,7 +244,8 @@ The words `ack`, `explain`, and `diff` are commands only in the first position. 
 x12val/parser.py      split text into segments; read delimiters from the ISA header
 x12val/validator.py   rule catalog (RULES), segment and set specs, all checks
 x12val/cli.py         argument parsing, commands, text/JSON output, exit codes
-x12val/rules_config.py load and check the JSON rule configuration
+x12val/rules_config.py load and check the JSON rule configuration, including options
+x12val/codes.py       code lists, date and time element tables, --codes-config loader
 x12val/reports.py     JUnit XML and HTML reports
 x12val/ack.py         997 functional acknowledgment generator
 x12val/explain.py     rule explanations and runnable bad/good examples
@@ -211,7 +254,7 @@ x12val/builder.py     build synthetic interchanges (used by tests and sample gen
 tools/make_samples.py regenerate samples/ and examples/
 samples/good/         one clean file per set (940, 945, 846, 947, 856, 944)
 samples/bad/          files that trigger every rule at least once
-examples/             rules.json, generated 997 files (ack/), two 945 versions for diff (diff/)
+examples/             rules.json, codes.json, generated 997 files (ack/), two 945 versions for diff (diff/)
 tests/                unittest suite: one or more tests per rule, sample files, CLI, new features
 ```
 
@@ -227,9 +270,10 @@ tests/                unittest suite: one or more tests per rule, sample files, 
 ## Limits
 
 - Supports 940, 945, 846, 947, 856, and 944 only, in a 4010-style layout. Other sets get envelope checks and a TXN002 warning.
-- The element tables cover the segments used for keys and quantities (W05, W01, W76, W06, W12, W03, BIA, LIN, QTY, CTT, W15, W19, N1, LX, and envelope segments). It is not a full X12 implementation guide check: no code-list validation, no loop order, no element length limits, no date format checks.
+- The element tables cover the segments used for keys and quantities (W05, W01, W76, W06, W12, W03, BIA, LIN, QTY, CTT, W15, W19, N1, LX, and envelope segments). It is not a full X12 implementation guide check. Code lists, element lengths, and segment order cover only the elements and segments in the tables; the code lists are a small starter set.
 - 947 has no total segment in this layout, so it has no quantity rule.
-- 856 CTT01 is checked as the count of HL segments. Some partners count only item-level HL loops or SN1 lines; turn QTY004 off for them. The HL check covers sequence and parent order only, not the level order (S, O, P, I).
+- 856 CTT01 is checked as the count of HL segments by default. Set the QTY004 `count` option to `item` for partners that count only item-level HL loops. A partner that counts SN1 lines needs QTY004 turned off.
+- Segment order (ORD001) ranks whole loops. It does not check the order of segments inside one loop.
 - The 997 is syntax-level: no AK4 element detail is written, and business-rule findings (QTY, DUP, HL) are reported as AK3 code 8. No TA1 is generated for ISA problems. Sets outside a GS group are not acknowledged.
 - `diff` is a sequence diff. When many segments move, it can show a remove plus an add in place of an element change.
 - QTY002 assumes W1204 is ordered minus shipped. Partners that send a signed or absolute difference need a rule change.
