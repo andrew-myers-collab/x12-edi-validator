@@ -86,6 +86,26 @@ def main():
     find(b, "W07")[1] = "0"
     write("bad/944_bad.edi", interchange(208, [("944", b)]))
 
+    # 940: unknown unit code (COD001), Feb 30 date (DAT001), order number too long (LEN001 warning).
+    b = body("940")
+    find(b, "W05")[2] = "DEMO-2006-EXTRA-LONG-VALUE"
+    find(b, "W01")[2] = "XX"
+    find(b, "G62")[2] = "20260230"
+    write("bad/940_codes_bad.edi", interchange(209, [("940", b)]))
+
+    # 856: item level (I) directly under the shipment level (S) (HL002).
+    b = body("856")
+    find(b, "BSN")[2] = "SHIP-DEMO-3003"
+    find(b, "HL", 2)[2] = "1"
+    write("bad/856_levels_bad.edi", interchange(210, [("856", b)]))
+
+    # 944: N1 comes after the W07 lines (ORD001).
+    b = body("944")
+    find(b, "W17")[3] = "RCV-DEMO-4003"
+    n1 = b.pop(1)
+    b.insert(len(b) - 1, n1)  # before the W14 total
+    write("bad/944_order_bad.edi", interchange(211, [("944", b)]))
+
     # Examples outside samples/, so the folder demo does not pick them up.
     # 997 acknowledgments for one good and two bad files.
     for n, rel in enumerate(("good/944_good.edi", "bad/945_bad.edi", "bad/856_bad.edi"), 901):
