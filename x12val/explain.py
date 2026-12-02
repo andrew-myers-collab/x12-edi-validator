@@ -76,6 +76,9 @@ EXPLAIN = {
                         ["W05", "N", "DEMO-1001-EXTRA-LONG-VALUE", "PO-DEMO-1001"])], None),
     "ORD001": ("The receiver reads segments in order. Here a W14 total comes before the W07 lines it totals.",
                "944", [("N1", 0, ["N1", "WH", "Demo Warehouse", "92", "DEMO-WH-01"], ["W14", "30"])], None),
+    "QTY006": ("A zero adjustment does nothing, and a sign that conflicts with the reason (a write-off that adds stock) posts the wrong stock.",
+               "947", [("W19", 0, ["W19", "DM", "-3", "EA", "", "VN", "DEMO-SKU-A"],
+                        ["W19", "DM", "3", "EA", "", "VN", "DEMO-SKU-A"])], None),
     "HL002": ("Item level (I) must sit under an order (O) or pack (P), not directly under the shipment (S).",
               "856", [("HL", 2, ["HL", "3", "2", "I"], ["HL", "3", "1", "I"])], None),
 }

@@ -50,7 +50,7 @@ class CliTests(unittest.TestCase):
     def test_list_rules(self):
         code, out, _ = call("--list-rules")
         self.assertEqual(code, 0)
-        self.assertEqual(len(out.strip().splitlines()), 26)
+        self.assertEqual(len(out.strip().splitlines()), 27)
 
 
 def write_edi(folder, edit):

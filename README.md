@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/andrew-myers-collab/x12-edi-validator/actions/workflows/ci.yml/badge.svg)](https://github.com/andrew-myers-collab/x12-edi-validator/actions/workflows/ci.yml)
 
-Warehouse EDI files (X12 940 shipping orders, 945 shipping advices, 846 inventory reports, 947 inventory adjustments, 856 ship notices, 944 receipt advices) often fail at the trading partner for small reasons: a control number that does not match its trailer, an SE segment count that is off by one, a truncated W12 line, an order sent twice, or line quantities that do not add up to the total. These problems are easy to find in code and hard to find by eye. `x12val` is a small Python standard-library CLI that reads X12 files, applies a fixed set of numbered rules, and reports each problem with its file, segment position, and rule ID, as text, JSON, JUnit XML, or HTML. It exits nonzero when it finds an error, so it can gate a pipeline. It can also write a 997 acknowledgment from its findings, explain each rule with an example, and compare two files segment by segment.
+Warehouse EDI files (X12 940 shipping orders, 945 shipping advices, 846 inventory reports, 947 inventory adjustments, 856 ship notices, 944 receipt advices) often fail at the trading partner for small reasons: a control number that does not match its trailer, an SE segment count that is off by one, a truncated W12 line, an order sent twice, or line quantities that do not add up to the total. These problems are easy to find in code and hard to find by eye. `x12val` is a small Python standard-library CLI that reads X12 files, applies a fixed set of numbered rules, and reports each problem with its file, segment position, and rule ID, as text, JSON, JUnit XML, HTML, or SARIF. It exits nonzero when it finds an error, so it can gate a pipeline. It can also write a 997 acknowledgment from its findings, explain each rule with an example, and compare two files segment by segment.
 
 ## Quick start (30 seconds)
 
@@ -18,6 +18,8 @@ py -3 -m x12val explain QTY001
 py -3 -m x12val ack samples/bad/945_bad.edi
 py -3 -m x12val diff --ignore-control examples/diff/945_v1.edi examples/diff/945_v2.edi
 py -3 -m x12val --format html -o report.html samples
+py -3 -m x12val --format sarif -o x12val.sarif samples/bad
+py -3 -m x12val samples/bad/947_qty_bad.edi      # QTY006 demo
 py -3 -m unittest discover -s tests -t .
 ```
 
@@ -83,6 +85,7 @@ JSON output (`--format json`) has the same findings plus a summary:
 | LEN001 | warning | An element is shorter or longer than its length limits. |
 | ORD001 | error | A segment is out of order in its transaction set (one finding per set). |
 | HL002 | error | 856 HL03 levels do not follow the order S, O, P, I down the parent chain. |
+| QTY006 | warning | 947 W19 quantity is zero, or its sign conflicts with the adjustment reason. |
 
 QTY001 also covers 856 (CTT02 hash total vs sum of SN102, when CTT02 is sent) and 944 (W1401 vs sum of W0701).
 
@@ -157,12 +160,19 @@ Some rules have options in an `"options"` object. An unknown rule, an unknown op
 {"options": {"QTY004": {"count": "item"}}}
 ```
 
+`QTY002` `mode`: how W1204 relates to the 945 W12 quantities. `ordered_minus_shipped` (default) needs W1204 = ordered - shipped. `shipped_minus_ordered` needs W1204 = shipped - ordered. `absolute` needs W1204 = abs(ordered - shipped), so a negative W1204 fails. The sums use `Decimal`. The default message is unchanged; the other modes name their formula in the message.
+
+```json
+{"options": {"QTY002": {"mode": "absolute"}, "QTY004": {"count": "item"}}}
+```
+
 `QTY004` `count`: `all` (default) counts every HL segment in the 856. `item` counts only HL segments with HL03 = `I`, for partners that count item levels only. The message then reads `item-level HL segments`.
 
-## Report formats (`--format junit|html`, `-o FILE`)
+## Report formats (`--format junit|html|sarif`, `-o FILE`)
 
 - `--format junit` writes one `<testsuite>` per file and one `<testcase>` per enabled rule. An error finding is a `<failure>`. A warning keeps the test passing and goes to `<system-out>`. CI servers can show the file as a test report.
 - `--format html` writes one page with inline CSS: a summary line and a table of findings per file. It has no scripts and no external links, and it escapes all file content.
+- `--format sarif` writes a SARIF 2.1.0 log (OASIS Standard, 2020) for code-scanning tools. It has one run, one rule per `RULES` entry (with its effective level, so `--rules-config` shows), and one result per finding. The result level is `error` or `warning`. The segment position is `startLine`, and a finding for the whole file has no region. The uri is the path as you typed it. SARIF 2.1.0 is the edition this tool writes; this build had no network access, so it did not check for a newer edition.
 - `-o FILE` writes any format to a UTF-8 file. Use it in place of `>` on Windows PowerShell 5.1, which writes UTF-16.
 
 ```xml
@@ -170,6 +180,21 @@ Some rules have options in an `"options"` object. An unknown rule, an unknown op
   <testsuite name="samples/bad/944_bad.edi" tests="26" failures="1" errors="0">
     <testcase classname="samples/bad/944_bad.edi" name="ENV001 ISA header is missing or is not the fixed 106-character length." />
 ```
+
+## 947 adjustment quantity (QTY006)
+
+QTY006 (warning) checks each 947 W19 line. It fires when the quantity (W1902) is zero, or when its sign conflicts with the reason in W1901. The reason table is `ADJUSTMENT_SIGNS` in `x12val/codes.py`: `DM` (damage write-off) must be negative and `FD` (found stock) must be positive. These two codes are synthetic and are not a copy of an X12 list. A reason that is not in the table only gets the zero check, so the sample reasons `AA` and `AU` are unchanged. A non-numeric quantity is left to SEG003. There is no 947 total in this layout, so there is no sum check. Turn the rule off or make it an error with `--rules-config`.
+
+```
+> py -3 -m x12val samples/bad/947_qty_bad.edi
+samples/bad/947_qty_bad.edi: seg 6 W19: WARNING QTY006: W1902 quantity 3 conflicts with reason DM; it needs a negative quantity
+samples/bad/947_qty_bad.edi: seg 8 W19: WARNING QTY006: W1902 adjustment quantity is 0 (reason FD)
+1 file(s), 0 error(s), 2 warning(s)
+```
+
+## Large files (`--max-bytes`)
+
+The CLI reads each file in 64 KB blocks with `parser.iter_segments(path)`, a generator that yields one segment at a time and finds the delimiters from the ISA header first. It gives the same segments, with the same 1-based positions, as `parse_text` on the whole text. `--max-bytes N` (default 52428800, 50 MB) refuses a file larger than N bytes: it prints a message and exits 2. An N below 1 also exits 2. The limit applies to validation; `ack` and `diff` still read the whole file.
 
 ## 997 functional acknowledgment (`ack`)
 
@@ -241,12 +266,12 @@ The words `ack`, `explain`, and `diff` are commands only in the first position. 
 ## Layout
 
 ```
-x12val/parser.py      split text into segments; read delimiters from the ISA header
+x12val/parser.py      split text into segments (whole text or streamed from a file); read delimiters from the ISA header
 x12val/validator.py   rule catalog (RULES), segment and set specs, all checks
 x12val/cli.py         argument parsing, commands, text/JSON output, exit codes
 x12val/rules_config.py load and check the JSON rule configuration, including options
 x12val/codes.py       code lists, date and time element tables, --codes-config loader
-x12val/reports.py     JUnit XML and HTML reports
+x12val/reports.py     JUnit XML, HTML, and SARIF reports
 x12val/ack.py         997 functional acknowledgment generator
 x12val/explain.py     rule explanations and runnable bad/good examples
 x12val/diff.py        segment-by-segment compare
@@ -271,13 +296,14 @@ tests/                unittest suite: one or more tests per rule, sample files, 
 
 - Supports 940, 945, 846, 947, 856, and 944 only, in a 4010-style layout. Other sets get envelope checks and a TXN002 warning.
 - The element tables cover the segments used for keys and quantities (W05, W01, W76, W06, W12, W03, BIA, LIN, QTY, CTT, W15, W19, N1, LX, and envelope segments). It is not a full X12 implementation guide check. Code lists, element lengths, and segment order cover only the elements and segments in the tables; the code lists are a small starter set.
-- 947 has no total segment in this layout, so it has no quantity rule.
+- 947 has no total segment in this layout, so it has no sum check. QTY006 checks each W19 line with a two-code synthetic reason table.
 - 856 CTT01 is checked as the count of HL segments by default. Set the QTY004 `count` option to `item` for partners that count only item-level HL loops. A partner that counts SN1 lines needs QTY004 turned off.
 - Segment order (ORD001) ranks whole loops. It does not check the order of segments inside one loop.
 - The 997 is syntax-level: no AK4 element detail is written, and business-rule findings (QTY, DUP, HL) are reported as AK3 code 8. No TA1 is generated for ISA problems. Sets outside a GS group are not acknowledged.
 - `diff` is a sequence diff. When many segments move, it can show a remove plus an add in place of an element change.
-- QTY002 assumes W1204 is ordered minus shipped. Partners that send a signed or absolute difference need a rule change.
+- QTY002 offers three sign modes (`mode` option). A partner that sends any other formula needs QTY002 turned off.
 - Repetition separators (ISA11 in 5010) and binary segments are not handled.
-- Files are read whole into memory.
+- Validation reads each file in blocks and enforces `--max-bytes`, but it still holds all parsed segments of a file in memory. `ack` and `diff` read whole files.
+- SARIF output has no code flows, fixes, or column positions, and it uses the 2.1.0 edition only.
 
 All data in this repository is synthetic. Names such as "Acme Distribution", "DEMO-1001", "SHIP-DEMO-3001", and "DEMO-SKU-A" are fake and do not refer to any real company, order, or product.

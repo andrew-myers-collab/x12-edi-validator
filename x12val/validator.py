@@ -2,9 +2,10 @@
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from pathlib import Path
 
 from . import codes as codelib
-from .parser import parse_text
+from .parser import parse_text, read_segments
 
 # Rule ID -> (severity, description)
 RULES = {
@@ -34,6 +35,7 @@ RULES = {
     "LEN001": ("warning", "An element is shorter or longer than its length limits."),
     "ORD001": ("error", "A segment is out of order in its transaction set."),
     "HL002": ("error", "856 HL03 levels do not follow the order S, O, P, I down the parent chain."),
+    "QTY006": ("warning", "947 W19 quantity is zero, or its sign conflicts with the adjustment reason."),
 }
 
 # Segment ID -> (mandatory element positions, numeric element positions).
@@ -309,9 +311,18 @@ def check_quantities(set_id, body, add, options=None):
                 add("QTY001", t, f"W7601 total {expected} does not equal sum of W0101 lines {line_sum}")
     elif set_id == "945":
         lines, totals = segs("W12"), segs("W03")
+        mode = options.get("QTY002", {}).get("mode", "ordered_minus_shipped")
         for w in lines:
             ordered, shipped, diff = num(w.get(2)), num(w.get(3)), num(w.get(4))
-            if None not in (ordered, shipped, diff) and ordered - shipped != diff:
+            if None in (ordered, shipped, diff):
+                continue
+            if mode == "shipped_minus_ordered":
+                if shipped - ordered != diff:
+                    add("QTY002", w, f"shipped {shipped} - ordered {ordered} = {shipped - ordered}, but W1204 is {diff}")
+            elif mode == "absolute":
+                if abs(ordered - shipped) != diff:
+                    add("QTY002", w, f"abs(ordered {ordered} - shipped {shipped}) = {abs(ordered - shipped)}, but W1204 is {diff}")
+            elif ordered - shipped != diff:
                 add("QTY002", w, f"ordered {ordered} - shipped {shipped} = {ordered - shipped}, but W1204 is {diff}")
         line_sum = total(lines, 3)
         for t in totals:
@@ -343,6 +354,9 @@ def check_quantities(set_id, body, add, options=None):
             hash_total = num(c.get(2))
             if hash_total is not None and qty_sum is not None and hash_total != qty_sum:
                 add("QTY001", c, f"CTT02 hash total {hash_total} does not equal sum of SN102 {qty_sum}")
+    elif set_id == "947":
+        for w in segs("W19"):
+            check_adjustment(w, add)
     elif set_id == "944":
         lines = segs("W07")
         for s in lines:
@@ -352,6 +366,20 @@ def check_quantities(set_id, body, add, options=None):
             expected = num(t.get(1))
             if line_sum is not None and expected is not None and line_sum != expected:
                 add("QTY001", t, f"W1401 total {expected} does not equal sum of W0701 lines {line_sum}")
+
+
+def check_adjustment(seg, add):
+    """QTY006: a 947 W19 quantity must not be zero and must match its reason code."""
+    value = num(seg.get(2))
+    if value is None:
+        return  # SEG003 reports it
+    reason = seg.get(1).strip()
+    if value == 0:
+        add("QTY006", seg, f"W1902 adjustment quantity is 0 (reason {reason})")
+        return
+    sign = codelib.ADJUSTMENT_SIGNS.get(reason)
+    if sign == "negative" and value > 0 or sign == "positive" and value < 0:
+        add("QTY006", seg, f"W1902 quantity {value} conflicts with reason {reason}; it needs a {sign} quantity")
 
 
 def check_positive(seg, pos, add):
@@ -406,7 +434,9 @@ def check_transaction(st, body, add, note_doc, options=None):
 
 
 def validate(sources, config=None, codes=None):
-    """Validate a list of (file name, text). Return a list of Finding.
+    """Validate a list of (file name, text or Path). Return a list of Finding.
+
+    A Path is read from disk in blocks; a string is parsed as it is.
 
     config maps rule ID -> (enabled, severity); see rules_config.load_config.
     codes maps a code list name to a set of codes; see codes.load_codes.
@@ -437,7 +467,10 @@ def validate(sources, config=None, codes=None):
                 seen_docs[(set_id, key)] = f"{name} segment {seg.pos}"
 
         start = len(findings)
-        segments, isa_problem = parse_text(text)
+        if isinstance(text, Path):  # a file: read it in blocks
+            segments, isa_problem = read_segments(text)
+        else:
+            segments, isa_problem = parse_text(text)
         if isa_problem:
             add("ENV001", None, isa_problem)
         for seg in segments:
