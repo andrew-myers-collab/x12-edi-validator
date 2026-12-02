@@ -16,6 +16,10 @@ DEFAULT_LISTS = {
     "BIA01": ("00", "05"),                   # transaction set purpose code
 }
 
+# 947 W1901 adjustment reason -> the sign its quantity must have. DM (damage write-off) and FD (found stock)
+# are synthetic codes, not a copy of an X12 list. Reasons not listed accept any sign.
+ADJUSTMENT_SIGNS = {"DM": "negative", "FD": "positive"}
+
 # (segment ID, element position) -> code list name.
 CODED_ELEMENTS = {
     ("W01", 2): "UOM", ("W12", 6): "UOM", ("W07", 2): "UOM", ("W19", 3): "UOM",

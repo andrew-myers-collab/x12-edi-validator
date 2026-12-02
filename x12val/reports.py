@@ -80,3 +80,30 @@ def html_report(files, findings):
         out.append("</table>")
     out.append("</body></html>")
     return "\n".join(out) + "\n"
+
+
+SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+SARIF_LEVELS = {"error": "error", "warning": "warning"}
+
+
+def sarif(findings, config=None):
+    """Return a SARIF 2.1.0 log as text: one run, one rule per RULES entry, one result per finding.
+
+    The segment position is the line number. A finding for the whole file has no region.
+    """
+    import json
+    config = config or {}
+    ids = list(RULES)
+    rules = [{"id": r, "shortDescription": {"text": RULES[r][1]},
+              "defaultConfiguration": {"level": SARIF_LEVELS[config.get(r, (True, RULES[r][0]))[1]]}}
+             for r in ids]
+    results = []
+    for f in findings:
+        location = {"artifactLocation": {"uri": f.file}}
+        if f.segment:
+            location["region"] = {"startLine": f.segment}
+        results.append({"ruleId": f.rule, "ruleIndex": ids.index(f.rule), "level": SARIF_LEVELS[f.severity],
+                        "message": {"text": f.message}, "locations": [{"physicalLocation": location}]})
+    log = {"$schema": SARIF_SCHEMA, "version": "2.1.0",
+           "runs": [{"tool": {"driver": {"name": "x12val", "rules": rules}}, "results": results}]}
+    return json.dumps(log, indent=2) + "\n"

@@ -16,6 +16,7 @@ from .validator import RULES, validate
 
 EXTENSIONS = {".edi", ".x12", ".txt", ".dat"}
 COMMANDS = ("ack", "explain", "diff")
+MAX_BYTES = 52428800  # 50 MB
 
 
 def collect(paths):
@@ -78,10 +79,12 @@ def cmd_validate(argv):
         prog="x12val", description="Validate X12 940/945/846/947/856/944 warehouse files.",
         epilog="Other commands: x12val ack FILE | x12val explain RULE-ID | x12val diff FILE_A FILE_B")
     ap.add_argument("paths", nargs="*", help="files or folders (.edi, .x12, .txt, .dat)")
-    ap.add_argument("--format", choices=["text", "json", "junit", "html"], default="text")
+    ap.add_argument("--format", choices=["text", "json", "junit", "html", "sarif"], default="text")
     ap.add_argument("--list-rules", action="store_true", help="print the rule catalog and exit")
     ap.add_argument("--rules-config", metavar="JSON", help="JSON file that enables, disables, or re-grades rules")
     ap.add_argument("--codes-config", metavar="JSON", help="JSON file that adds or replaces codes in the code lists")
+    ap.add_argument("--max-bytes", type=int, default=MAX_BYTES, metavar="N",
+                    help=f"refuse a file larger than N bytes (default {MAX_BYTES})")
     ap.add_argument("-o", "--output", metavar="FILE", help="write the report to FILE (UTF-8) in place of stdout")
     args = ap.parse_args(argv)
 
@@ -110,7 +113,15 @@ def cmd_validate(argv):
         print("x12val: no X12 files found", file=sys.stderr)
         return 2
 
-    sources = [(f.as_posix(), read(f)) for f in files]
+    if args.max_bytes < 1:
+        print("x12val: --max-bytes must be 1 or more", file=sys.stderr)
+        return 2
+    for f in files:
+        if f.stat().st_size > args.max_bytes:
+            print(f"x12val: file is larger than --max-bytes {args.max_bytes}: {f.as_posix()}", file=sys.stderr)
+            return 2
+
+    sources = [(f.as_posix(), f) for f in files]  # validate reads each file in blocks
     names = [name for name, _ in sources]
     findings = validate(sources, config, codes)
     errors = sum(f.severity == "error" for f in findings)
@@ -128,6 +139,9 @@ def cmd_validate(argv):
     elif args.format == "html":
         from .reports import html_report
         text = html_report(names, findings)
+    elif args.format == "sarif":
+        from .reports import sarif
+        text = sarif(findings, config)
     else:
         lines = []
         for f in findings:

@@ -200,6 +200,36 @@ class QuantityRules(unittest.TestCase):
             find(b, "CTT")[2] = "5"
         self.assertEqual(rules(run(build("856", edit_body=neg))), {"QTY005"})
 
+    def test_qty006_947_zero_quantity(self):
+        found = run(build("947", edit_body=setval("W19", 2, "0", nth=1)))
+        self.assertEqual(rules(found), {"QTY006"})
+        self.assertEqual(found[0].severity, "warning")
+        self.assertIn("is 0", found[0].message)
+
+    def test_qty006_947_sign_conflict(self):
+        def reason(code, qty):
+            def edit(b):
+                find(b, "W19")[1:3] = [code, qty]
+            return edit
+        found = run(build("947", edit_body=reason("DM", "3")))  # DM is a decrease
+        self.assertEqual(rules(found), {"QTY006"})
+        self.assertIn("reason DM", found[0].message)
+        self.assertEqual(rules(run(build("947", edit_body=reason("FD", "-2")))), {"QTY006"})  # FD is an increase
+
+    def test_qty006_947_good_and_unknown_reason(self):
+        def reason(code, qty):
+            def edit(b):
+                find(b, "W19")[1:3] = [code, qty]
+            return edit
+        self.assertEqual(run(build("947")), [])
+        self.assertEqual(run(build("947", edit_body=reason("DM", "-3"))), [])
+        self.assertEqual(run(build("947", edit_body=reason("FD", "2"))), [])
+        self.assertEqual(run(build("947", edit_body=reason("ZZ", "5"))), [])  # no sign rule for ZZ
+
+    def test_qty006_off_by_config(self):
+        cfg = parse_config({"rules": {"QTY006": {"enabled": False}}})
+        self.assertEqual(validate([("a", build("947", edit_body=setval("W19", 2, "0")))], cfg), [])
+
     def test_hl001_bad_sequence(self):
         found = run(build("856", edit_body=setval("HL", 1, "7", nth=2)))
         self.assertEqual(rules(found), {"HL001"})
@@ -472,6 +502,7 @@ class SampleFiles(unittest.TestCase):
             "940_codes_bad.edi": {"COD001", "DAT001", "LEN001"},
             "856_levels_bad.edi": {"HL002"},
             "944_order_bad.edi": {"ORD001"},
+            "947_qty_bad.edi": {"QTY006"},
         }
         self.assertEqual(by_file, expected)
         self.assertEqual(set().union(*expected.values()), set(RULES))

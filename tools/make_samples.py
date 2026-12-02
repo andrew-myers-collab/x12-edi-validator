@@ -106,6 +106,13 @@ def main():
     b.insert(len(b) - 1, n1)  # before the W14 total
     write("bad/944_order_bad.edi", interchange(211, [("944", b)]))
 
+    # 947: a damage write-off (DM) with a positive quantity and a zero found-stock (FD) line (QTY006 warnings).
+    b = body("947")
+    find(b, "W15")[2] = "ADJ-DEMO-2007"
+    find(b, "W19", 0)[1:3] = ["DM", "3"]
+    find(b, "W19", 1)[1:3] = ["FD", "0"]
+    write("bad/947_qty_bad.edi", interchange(212, [("947", b)]))
+
     # Examples outside samples/, so the folder demo does not pick them up.
     # 997 acknowledgments for one good and two bad files.
     for n, rel in enumerate(("good/944_good.edi", "bad/945_bad.edi", "bad/856_bad.edi"), 901):

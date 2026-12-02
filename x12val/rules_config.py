@@ -2,7 +2,7 @@
 
 File format:
     {"rules": {"QTY005": {"severity": "error"}, "DUP001": {"enabled": false}},
-     "options": {"QTY004": {"count": "item"}}}
+     "options": {"QTY002": {"mode": "absolute"}, "QTY004": {"count": "item"}}}
 """
 import json
 
@@ -10,7 +10,10 @@ from .validator import RULES
 
 SEVERITIES = ("error", "warning")
 # Rule ID -> option name -> allowed values.
-OPTIONS = {"QTY004": {"count": ("all", "item")}}
+OPTIONS = {
+    "QTY002": {"mode": ("ordered_minus_shipped", "shipped_minus_ordered", "absolute")},
+    "QTY004": {"count": ("all", "item")},
+}
 
 
 def load_config(path):
