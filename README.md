@@ -307,3 +307,7 @@ tests/                unittest suite: one or more tests per rule, sample files, 
 - SARIF output has no code flows, fixes, or column positions, and it uses the 2.1.0 edition only.
 
 All data in this repository is synthetic. Names such as "Acme Distribution", "DEMO-1001", "SHIP-DEMO-3001", and "DEMO-SKU-A" are fake and do not refer to any real company, order, or product.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
